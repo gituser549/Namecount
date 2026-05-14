@@ -80,7 +80,7 @@ func buildReversedMap(keys []string, countByName sync.Map) ([]int64, map[int64][
 	}
 
 	sort.Slice(countsSorted, func(i, j int) bool {
-		return countsSorted[i] < countsSorted[j]
+		return countsSorted[i] > countsSorted[j]
 	})
 
 	return countsSorted, namesByCount, nil
