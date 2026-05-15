@@ -1,4 +1,4 @@
-module TatlinObjectCoreTest
+module github.com/gituser549/tatlin-object-core-test
 
 go 1.24.0
 
