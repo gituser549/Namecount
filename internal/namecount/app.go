@@ -12,7 +12,11 @@ func Run(r io.Reader, w io.Writer, workersNum int) error {
 
 	countByNames := sync.Map{}
 
-	jobs := make(chan string)
+	jobs := make(chan string, workersNum*2)
+
+	// Важна первая фатальная ошибка записи
+	errCh := make(chan error, 1)
+
 	var wg sync.WaitGroup
 
 	for i := 0; i < workersNum; i++ {
@@ -25,7 +29,12 @@ func Run(r io.Reader, w io.Writer, workersNum int) error {
 				err := CountOne(line, &countByNames)
 				if err != nil {
 					_, err = w.Write([]byte("Name: " + line + " CountOne: " + err.Error() + "\n"))
-					// Unhandled error?
+					if err != nil {
+						select {
+						case errCh <- fmt.Errorf("write validation: %w", err):
+						default:
+						}
+					}
 				}
 			}
 		}()
@@ -36,10 +45,17 @@ func Run(r io.Reader, w io.Writer, workersNum int) error {
 	}
 
 	close(jobs)
+
 	wg.Wait()
+
+	close(errCh)
 
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("scanner scan: %w", err)
+	}
+
+	if err, ok := <-errCh; ok && err != nil {
+		return fmt.Errorf("worker err: %w", err)
 	}
 
 	err := ShowResults(w, &countByNames)
