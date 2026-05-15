@@ -1,6 +1,3 @@
-//TIP <p>To run your code, right-click the code and select <b>Run</b>.</p> <p>Alternatively, click
-// the <icon src="AllIcons.Actions.Execute"/> icon in the gutter and select the <b>Run</b> menu item from here.</p>
-
 package main
 
 import (
@@ -11,71 +8,113 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"unicode"
+
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 )
 
 func main() {
+	workersNum := 20
+
 	file, err := os.Open("names.txt")
 	if err != nil {
 		fmt.Println("error:", err)
 		return
 	}
+
 	defer file.Close()
 
 	scanner := bufio.NewScanner(file)
 
 	countByNames := sync.Map{}
-	keys := []string{}
+
+	jobs := make(chan string)
+	var wg sync.WaitGroup
+
+	for i := 0; i < workersNum; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for line := range jobs {
+				err := countOne(line, &countByNames)
+				if err != nil {
+					fmt.Println("Name: " + line + " Err: " + err.Error())
+				}
+			}
+		}()
+	}
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		isNew, err := countOne(line, &countByNames)
-		if err != nil {
-			fmt.Println("Name: " + line + " Err: " + err.Error())
-		} else if isNew {
-			keys = append(keys, line)
-		}
+		jobs <- scanner.Text()
 	}
+
+	close(jobs)
+	wg.Wait()
+
+	keys := make([]string, 0)
+
+	countByNames.Range(func(key, value any) bool {
+		keys = append(keys, key.(string))
+		return true
+	})
 
 	if err := scanner.Err(); err != nil {
 		fmt.Println("read error:", err)
 	}
 
-	counts, namesByCounts, err := buildReversedMap(keys, countByNames)
+	counts, namesByCounts, err := buildReversedMap(keys, &countByNames)
 	if err != nil {
 		fmt.Println("buildReversedMap error:", err)
 		return
 	}
 
+	c := collate.New(language.Russian)
 	for _, count := range counts {
-		for _, name := range namesByCounts[count] {
-			fmt.Println(name + ":" + strconv.FormatInt(int64(count), 10))
+		names := namesByCounts[count]
+
+		sort.Slice(names, func(i, j int) bool {
+			return c.CompareString(names[i], names[j]) < 0
+		})
+
+		for _, name := range names {
+			fmt.Println(name + ":" + strconv.FormatInt(count, 10))
 		}
 	}
 }
 
-func buildReversedMap(keys []string, countByName sync.Map) ([]int64, map[int64][]string, error) {
+func buildReversedMap(keys []string, countByName *sync.Map) ([]int64, map[int64][]string, error) {
 	namesByCount := make(map[int64][]string)
 	countsSorted := make([]int64, 0, len(keys))
 	checkCountExist := make(map[int64]bool)
 
 	for _, key := range keys {
-		count, ok := countByName.Load(key)
+		rawCount, ok := countByName.Load(key)
 		if !ok {
 			return nil, nil, errors.New(key + " not found")
 		}
 
-		namesSlice, ok := namesByCount[count.(int64)]
+		atomicCount, ok := rawCount.(*atomic.Int64)
+		if !ok {
+			return nil, nil, errors.New(key + " not found")
+		}
+
+		count := atomicCount.Load()
+
+		namesSlice, ok := namesByCount[count]
 		if namesSlice == nil {
-			namesByCount[count.(int64)] = make([]string, 0)
+			namesByCount[count] = make([]string, 0)
 		}
 
 		namesSlice = append(namesSlice, key)
-		namesByCount[count.(int64)] = namesSlice
+		namesByCount[count] = namesSlice
 
-		if !checkCountExist[count.(int64)] {
-			checkCountExist[count.(int64)] = true
-			countsSorted = append(countsSorted, count.(int64))
+		if !checkCountExist[count] {
+			checkCountExist[count] = true
+			countsSorted = append(countsSorted, count)
 		}
 	}
 
@@ -86,23 +125,27 @@ func buildReversedMap(keys []string, countByName sync.Map) ([]int64, map[int64][
 	return countsSorted, namesByCount, nil
 }
 
-func countOne(potName string, countByName *sync.Map) (bool, error) {
+func countOne(potName string, countByName *sync.Map) error {
 	err := checkName(potName)
 	if err != nil {
-		return false, err
+		return err
 	}
 
-	already, loaded := (*countByName).LoadOrStore(potName, int64(1))
+	already, loaded := (*countByName).LoadOrStore(potName, newAtomicInt64(1))
 	if loaded {
-		number := already.(int64)
-		number++
+		number := already.(*atomic.Int64)
+		number.Add(1)
 
-		(*countByName).Store(potName, number)
-
-		return false, nil
+		return nil
 	}
 
-	return true, nil
+	return nil
+}
+
+func newAtomicInt64(v int64) *atomic.Int64 {
+	c := &atomic.Int64{}
+	c.Store(v)
+	return c
 }
 
 func checkName(potName string) error {
